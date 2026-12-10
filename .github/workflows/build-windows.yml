@@ -1,0 +1,84 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fix repo layout
+        run: |
+          if [ -d lid ] && [ ! -d lib ]; then mv lid lib; echo "renamed lid -> lib"; fi
+          if [ -f lib/pubspec.yaml ] && [ ! -f pubspec.yaml ]; then mv lib/pubspec.yaml pubspec.yaml; fi
+
+      - name: Locate project
+        run: |
+          S=$(find . -path '*/lib/services/sync_service.dart' | head -1)
+          if [ -z "$S" ]; then
+            echo "::error::مجلد lib ناقص في الـ repo. ارفع مجلد lib كامل ثم أعد التشغيل."
+            find . -not -path './.git/*' -type f | head -60
+            exit 1
+          fi
+          D="${S%/lib/services/sync_service.dart}"
+          echo "APP_DIR=$D" >> "$GITHUB_ENV"
+          echo "Project dir: $D"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Windows scaffolding
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          flutter config --enable-windows-desktop
+          flutter create --platforms=windows --org com.mohamed.sparkpro --project-name studyspark .
+          rm -rf test
+
+      - name: Set app title
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          sed -i 's/window.Create(L"[^"]*"/window.Create(L"Almaei"/' windows/runner/main.cpp || true
+          grep -n "window.Create" windows/runner/main.cpp || true
+
+      - name: Pub get
+        working-directory: ${{ env.APP_DIR }}
+        run: flutter pub get
+
+      - name: Build Windows
+        working-directory: ${{ env.APP_DIR }}
+        run: flutter build windows --release --build-number=${{ github.run_number }} --dart-define=BUILD_NUMBER=${{ github.run_number }} --dart-define=GH_REPO=${{ github.repository }} --dart-define=CLOUD_URL=${{ vars.CLOUD_URL || 'https://hamo-a8a89-default-rtdb.asia-southeast1.firebasedatabase.app' }}
+
+      - name: Zip the app
+        run: |
+          R="${{ env.APP_DIR }}/build/windows/x64/runner/Release"
+          ls "$R"
+          powershell -NoProfile -Command "Compress-Archive -Path '$R/*' -DestinationPath 'Almaei-Windows.zip' -Force"
+          ls -la Almaei-Windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Almaei-Windows
+          path: Almaei-Windows.zip
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${{ github.run_number }}" Almaei-Windows.zip \
+            --repo "${{ github.repository }}" \
+            --title "Almaei Windows v${{ github.run_number }}" \
+            --notes "نسخة ويندوز رقم ${{ github.run_number }}: فك الضغط وشغّل studyspark.exe" \
+            --latest
