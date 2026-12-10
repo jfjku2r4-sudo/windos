@@ -77,8 +77,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "v${{ github.run_number }}" Almaei-Windows.zip \
-            --repo "${{ github.repository }}" \
-            --title "Almaei Windows v${{ github.run_number }}" \
-            --notes "نسخة ويندوز رقم ${{ github.run_number }}: فك الضغط وشغّل studyspark.exe" \
-            --latest
+          TAG="v${{ github.run_number }}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" Almaei-Windows.zip --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" Almaei-Windows.zip \
+              --repo "${{ github.repository }}" \
+              --title "Almaei Windows $TAG" \
+              --notes "نسخة رقم ${{ github.run_number }}" \
+              --latest
+          fi
