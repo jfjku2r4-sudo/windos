@@ -475,6 +475,85 @@ class ContentEngine {
     throw Exception('IMAGE_UNSUPPORTED: $lastErr');
   }
 
+  // ------------------------------------------------------------ فكرة فيديو -> مشاهد -> برومبتات
+
+  static dynamic _decodeJsonLoose(String raw) {
+    var t = raw.trim();
+    t = t.replaceAll(RegExp(r'^```(?:json)?', multiLine: false), '').replaceAll('```', '').trim();
+    final a = t.indexOf(RegExp(r'[\[{]'));
+    if (a > 0) t = t.substring(a);
+    return jsonDecode(t);
+  }
+
+  /// يقسّم فكرة الفيديو إلى مشاهد: [{title, visual, narration}]
+  static Future<List<Map<String, String>>> videoScenes(
+      AiCfg c, String idea, int count, int secondsPerScene, String style, bool ar) async {
+    final lang = ar ? 'Arabic' : 'English';
+    final raw = await ask(
+        c,
+        [
+          textPart('You are a professional video director. Turn this video idea into exactly $count scenes, each about '
+              '$secondsPerScene seconds. Style: ${style.isEmpty ? 'best fit for the idea' : style}.\n'
+              'Idea: "$idea"\n'
+              'Return ONLY a JSON array of $count objects with keys: "title" (short), "visual" (what we see: subject, '
+              'setting, action, camera movement, lighting), "narration" (voice-over or on-screen text, may be empty). '
+              'Write all values in $lang. Keep story continuity between scenes.')
+        ],
+        temp: 0.8,
+        json: true);
+    final d = _decodeJsonLoose(raw);
+    final list = d is Map ? (d['scenes'] ?? d.values.first) : d;
+    return [
+      for (final e in (list as List))
+        {
+          'title': (e['title'] ?? '').toString(),
+          'visual': (e['visual'] ?? '').toString(),
+          'narration': (e['narration'] ?? '').toString(),
+        }
+    ];
+  }
+
+  /// برومبت مفصّل لكل مشهد (بالإنجليزية غالبًا أفضل لمواقع الفيديو)
+  static Future<List<String>> videoScenePrompts(
+      AiCfg c, String idea, List<Map<String, String>> scenes, String style, bool promptEnglish) async {
+    final lang = promptEnglish ? 'English' : 'Arabic';
+    final desc = [
+      for (var i = 0; i < scenes.length; i++) '${i + 1}. ${scenes[i]['title']}: ${scenes[i]['visual']}'
+    ].join('\n');
+    final raw = await ask(
+        c,
+        [
+          textPart('Write one ready-to-paste text-to-video prompt per scene, in $lang, for AI video generators. '
+              'Each prompt: one paragraph with subject, action, setting, camera movement/angle, lighting, mood, '
+              'visual style (${style.isEmpty ? 'cinematic' : style}), and keep the same characters and look across '
+              'all scenes. No scene numbers inside the prompt text.\nOverall idea: "$idea"\nScenes:\n$desc\n'
+              'Return ONLY a JSON array of ${scenes.length} strings, in order.')
+        ],
+        temp: 0.7,
+        json: true);
+    final d = _decodeJsonLoose(raw);
+    final list = d is Map ? d.values.first : d;
+    return [for (final e in (list as List)) e.toString()];
+  }
+
+  /// برومبت واحد كامل للفيديو بأكمله
+  static Future<String> videoFullPrompt(
+      AiCfg c, String idea, List<Map<String, String>> scenes, String style, bool promptEnglish, int totalSeconds) {
+    final lang = promptEnglish ? 'English' : 'Arabic';
+    final desc = [
+      for (var i = 0; i < scenes.length; i++) '${i + 1}. ${scenes[i]['title']}: ${scenes[i]['visual']}'
+    ].join('\n');
+    return ask(
+        c,
+        [
+          textPart('Write ONE complete, detailed text-to-video prompt in $lang for a ~$totalSeconds second video that '
+              'covers all these scenes in order as a timeline (e.g. "0-5s: ..."). Include characters, setting, '
+              'camera, lighting, mood, style (${style.isEmpty ? 'cinematic' : style}) and audio/music direction. '
+              'Output only the prompt text.\nIdea: "$idea"\nScenes:\n$desc')
+        ],
+        temp: 0.7);
+  }
+
   // ------------------------------------------------------------ مساعد حر + توليد درس
 
   /// مساعد ذكاء اصطناعي عام (بدون ملف) بذاكرة للمحادثة

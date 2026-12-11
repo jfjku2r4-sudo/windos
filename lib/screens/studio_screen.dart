@@ -11,6 +11,7 @@ import '../services/text_utils.dart';
 import '../widgets.dart';
 import 'chat_screen.dart';
 import 'image_gen_screen.dart';
+import 'video_idea_screen.dart';
 import 'questions_screen.dart';
 import 'quiz_screens.dart';
 import 'search_screen.dart';
@@ -535,6 +536,22 @@ class _StudioScreenState extends State<StudioScreen> {
     final cs = Theme.of(context).colorScheme;
     final has = _ss.hasContent;
     final tiles = <Widget>[
+      ActionTile(
+        icon: Icons.movie_creation_rounded,
+        label: tr(context, 'فكرة فيديو', 'Video idea'),
+        color: const Color(0xFF7C3AED),
+        onTap: _busy
+            ? null
+            : () => _hub(
+                  tool: 'videoidea',
+                  title: tr(context, 'أفكار الفيديو', 'Video ideas'),
+                  icon: Icons.movie_creation_rounded,
+                  color: const Color(0xFF7C3AED),
+                  newLabel: tr(context, 'فكرة فيديو جديدة', 'New video idea'),
+                  needsContent: false,
+                  onCreate: () async => _push(const VideoIdeaScreen()),
+                ),
+      ),
       ActionTile(
         icon: Icons.brush_rounded,
         label: tr(context, 'إنشاء صورة', 'Create image'),
