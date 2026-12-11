@@ -35,6 +35,18 @@ jobs:
           echo "APP_DIR=$D" >> "$GITHUB_ENV"
           echo "Project dir: $D"
 
+      # مشغّل ويندوز الجديد لا يحتوي أمر unzip، وإضافة Flutter تحتاجه لفك الضغط
+      - name: Install unzip
+        shell: pwsh
+        run: |
+          choco install unzip -y --no-progress
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            $d = "$env:RUNNER_TEMP\shim"
+            New-Item -ItemType Directory -Force $d | Out-Null
+            Set-Content -Path "$d\unzip" -Value "#!/bin/bashn7z x -y "$@" > /dev/null" -NoNewline
+            Add-Content -Path $env:GITHUB_PATH -Value $d
+          }
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
