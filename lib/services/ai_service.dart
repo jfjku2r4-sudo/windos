@@ -70,6 +70,25 @@ class ContentEngine {
           ? '⚠️ مفتاحك الحالي لا يدعم توليد الصور (يحتاج مفتاحًا/خطة تدعم نماذج الصور مثل gemini-2.5-flash-image). باقي المميزات تعمل كالمعتاد.'
           : '⚠️ Your key does not support image generation (needs a key/plan with image models such as gemini-2.5-flash-image). Everything else still works.';
     }
+    if (s.contains('FAL_NOKEY')) {
+      return ar ? '⚠️ أضف مفتاح fal.ai أولًا من زر ⚙️ في شاشة فكرة الفيديو.' : '⚠️ Add your fal.ai key first (⚙️ button in the Video idea screen).';
+    }
+    if (s.contains('FAL_AUTH')) {
+      return ar ? '⚠️ مفتاح fal.ai غير صحيح أو انتهى رصيده. غيّره من زر ⚙️ بمفتاح جديد.' : '⚠️ fal.ai key is invalid or out of credit. Replace it with a new key via the ⚙️ button.';
+    }
+    if (s.contains('FAL_FAILED')) {
+      final low = s.toLowerCase();
+      if (low.contains('balance') || low.contains('credit') || low.contains('exhausted') || low.contains('locked')) {
+        return ar ? '⚠️ رصيد fal.ai انتهى. أضف رصيدًا أو غيّر المفتاح من زر ⚙️.' : '⚠️ fal.ai credit is used up. Top up or change the key via ⚙️.';
+      }
+      return ar ? '⚠️ فشل إنشاء الفيديو عبر fal.ai. تأكد من معرّف النموذج والرصيد وحاول مجددًا. ($s)' : '⚠️ fal.ai video generation failed. Check the model ID and balance. ($s)';
+    }
+    if (s.contains('TTS_UNSUPPORTED') || s.contains('NO_AUDIO')) {
+      return ar ? '⚠️ مفتاحك الحالي لا يدعم توليد الصوت الآن. جرّب لاحقًا أو استخدم موقعًا خارجيًا للتعليق الصوتي.' : '⚠️ Your key does not support speech generation right now. Try again later or use an external voice site.';
+    }
+    if (s.contains('FREE_IMAGE_FAILED')) {
+      return ar ? '⚠️ خدمة الصور المجانية لا تستجيب الآن (قد تكون مزدحمة). حاول بعد قليل.' : '⚠️ The free image service is not responding (may be busy). Try again shortly.';
+    }
     if (s.contains('NO_IMAGE')) {
       return ar ? '⚠️ لم يُنتج النموذج صورة لهذا الوصف. غيّر الوصف وحاول مجددًا.' : '⚠️ The model returned no image. Rephrase and try again.';
     }
@@ -485,7 +504,8 @@ class ContentEngine {
     return jsonDecode(t);
   }
 
-  /// يقسّم فكرة الفيديو إلى مشاهد: [{title, visual, narration}]
+  /// يقسّم فكرة الفيديو إلى مشاهد كاملة التفاصيل:
+  /// title, visual, camera, effects, sound, voiceover
   static Future<List<Map<String, String>>> videoScenes(
       AiCfg c, String idea, int count, int secondsPerScene, String style, bool ar) async {
     final lang = ar ? 'Arabic' : 'English';
@@ -495,20 +515,29 @@ class ContentEngine {
           textPart('You are a professional video director. Turn this video idea into exactly $count scenes, each about '
               '$secondsPerScene seconds. Style: ${style.isEmpty ? 'best fit for the idea' : style}.\n'
               'Idea: "$idea"\n'
-              'Return ONLY a JSON array of $count objects with keys: "title" (short), "visual" (what we see: subject, '
-              'setting, action, camera movement, lighting), "narration" (voice-over or on-screen text, may be empty). '
+              'Return ONLY a JSON array of $count objects with these keys: '
+              '"title" (short), '
+              '"visual" (subject, setting, action, lighting, mood), '
+              '"camera" (shot type, angle, lens and camera movement such as dolly in, pan, tracking, drone, handheld), '
+              '"effects" (visual effects, transitions to the next scene, color grading, speed ramps, text overlays), '
+              '"sound" (background music mood and sound effects), '
+              '"voiceover" (the exact voice-over script for this scene that can be read in about $secondsPerScene seconds). '
               'Write all values in $lang. Keep story continuity between scenes.')
         ],
         temp: 0.8,
         json: true);
     final d = _decodeJsonLoose(raw);
     final list = d is Map ? (d['scenes'] ?? d.values.first) : d;
+    String g(dynamic e, String k) => (e[k] ?? '').toString();
     return [
       for (final e in (list as List))
         {
-          'title': (e['title'] ?? '').toString(),
-          'visual': (e['visual'] ?? '').toString(),
-          'narration': (e['narration'] ?? '').toString(),
+          'title': g(e, 'title'),
+          'visual': g(e, 'visual'),
+          'camera': g(e, 'camera'),
+          'effects': g(e, 'effects'),
+          'sound': g(e, 'sound'),
+          'voiceover': g(e, 'voiceover').isNotEmpty ? g(e, 'voiceover') : g(e, 'narration'),
         }
     ];
   }
@@ -518,7 +547,7 @@ class ContentEngine {
       AiCfg c, String idea, List<Map<String, String>> scenes, String style, bool promptEnglish) async {
     final lang = promptEnglish ? 'English' : 'Arabic';
     final desc = [
-      for (var i = 0; i < scenes.length; i++) '${i + 1}. ${scenes[i]['title']}: ${scenes[i]['visual']}'
+      for (var i = 0; i < scenes.length; i++) '${i + 1}. ${scenes[i]['title']}: ${scenes[i]['visual']} | camera: ${scenes[i]['camera']} | effects: ${scenes[i]['effects']}'
     ].join('\n');
     final raw = await ask(
         c,
@@ -541,7 +570,7 @@ class ContentEngine {
       AiCfg c, String idea, List<Map<String, String>> scenes, String style, bool promptEnglish, int totalSeconds) {
     final lang = promptEnglish ? 'English' : 'Arabic';
     final desc = [
-      for (var i = 0; i < scenes.length; i++) '${i + 1}. ${scenes[i]['title']}: ${scenes[i]['visual']}'
+      for (var i = 0; i < scenes.length; i++) '${i + 1}. ${scenes[i]['title']}: ${scenes[i]['visual']} | camera: ${scenes[i]['camera']} | effects: ${scenes[i]['effects']}'
     ].join('\n');
     return ask(
         c,
@@ -552,6 +581,109 @@ class ContentEngine {
               'Output only the prompt text.\nIdea: "$idea"\nScenes:\n$desc')
         ],
         temp: 0.7);
+  }
+
+  // ------------------------------------------------------------ تعليق صوتي (Gemini TTS) وصور مجانية
+
+  /// نماذج تحويل النص إلى كلام (تُجرَّب بالترتيب)
+  static const List<String> ttsModels = [
+    'gemini-3.8-flash-tts',
+    'gemini-3.8-flash-lite-tts',
+    'gemini-2.5-flash-preview-tts',
+  ];
+
+  static Uint8List _wavFromPcm(Uint8List pcm, {int rate = 24000}) {
+    final h = ByteData(44);
+    void str(int o, String t) {
+      for (var i = 0; i < t.length; i++) {
+        h.setUint8(o + i, t.codeUnitAt(i));
+      }
+    }
+
+    str(0, 'RIFF');
+    h.setUint32(4, 36 + pcm.length, Endian.little);
+    str(8, 'WAVE');
+    str(12, 'fmt ');
+    h.setUint32(16, 16, Endian.little);
+    h.setUint16(20, 1, Endian.little);
+    h.setUint16(22, 1, Endian.little);
+    h.setUint32(24, rate, Endian.little);
+    h.setUint32(28, rate * 2, Endian.little);
+    h.setUint16(32, 2, Endian.little);
+    h.setUint16(34, 16, Endian.little);
+    str(36, 'data');
+    h.setUint32(40, pcm.length, Endian.little);
+    final out = BytesBuilder();
+    out.add(h.buffer.asUint8List());
+    out.add(pcm);
+    return out.toBytes();
+  }
+
+  /// يحوّل نصًا إلى صوت WAV (تعليق صوتي). voice مثل Kore أو Charon.
+  static Future<Uint8List> generateSpeech(AiCfg c, String text, {String voice = 'Kore'}) async {
+    Object? lastErr;
+    for (final model in ttsModels) {
+      try {
+        final res = await http
+            .post(Uri.parse('$_base/models/$model:generateContent'),
+                headers: _headers(c.apiKey),
+                body: jsonEncode({
+                  'contents': [
+                    {
+                      'parts': [
+                        {'text': text}
+                      ]
+                    }
+                  ],
+                  'generationConfig': {
+                    'responseModalities': ['AUDIO'],
+                    'speechConfig': {
+                      'voiceConfig': {
+                        'prebuiltVoiceConfig': {'voiceName': voice}
+                      }
+                    }
+                  },
+                }))
+            .timeout(const Duration(minutes: 2));
+        final raw = utf8.decode(res.bodyBytes);
+        if (res.statusCode != 200) {
+          lastErr = ApiException(res.statusCode, raw);
+          if (res.statusCode == 429) throw lastErr;
+          continue;
+        }
+        final data = jsonDecode(raw);
+        final ps = data['candidates']?[0]?['content']?['parts'];
+        if (ps is List) {
+          for (final p in ps) {
+            final inl = p['inlineData'] ?? p['inline_data'];
+            if (inl is Map && inl['data'] is String) {
+              final mime = (inl['mimeType'] ?? inl['mime_type'] ?? '').toString();
+              final rate = int.tryParse(RegExp(r'rate=(\d+)').firstMatch(mime)?.group(1) ?? '') ?? 24000;
+              return _wavFromPcm(base64Decode(inl['data'] as String), rate: rate);
+            }
+          }
+        }
+        lastErr = Exception('NO_AUDIO');
+      } on TimeoutException {
+        rethrow;
+      } catch (e) {
+        if (e is ApiException && e.status == 429) rethrow;
+        lastErr = e;
+      }
+    }
+    throw Exception('TTS_UNSUPPORTED: $lastErr');
+  }
+
+  /// توليد صورة مجانية بدون مفتاح (Pollinations) كبديل لو مفتاح Gemini لا يدعم الصور
+  static Future<Uint8List> generateImageFree(String prompt, {int w = 1024, int h = 1024}) async {
+    final uri = Uri.parse('https://image.pollinations.ai/prompt/${Uri.encodeComponent(prompt)}'
+        '?width=$w&height=$h&nologo=true&model=flux&seed=${DateTime.now().millisecondsSinceEpoch % 100000}');
+    final res = await http.get(uri).timeout(const Duration(minutes: 2));
+    final ct = res.headers['content-type'] ?? '';
+    if (res.statusCode != 200 || !ct.startsWith('image/')) {
+      throw Exception('FREE_IMAGE_FAILED: ${res.statusCode}');
+    }
+    return res.bodyBytes;
   }
 
   // ------------------------------------------------------------ مساعد حر + توليد درس

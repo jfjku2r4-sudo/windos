@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -51,7 +52,17 @@ class _ImageGenScreenState extends State<ImageGenScreen> {
     setState(() => _busy = true);
     try {
       final full = _style.isEmpty ? prompt : '$prompt. Style: $_style';
-      final bytes = await ContentEngine.generateImage(cfg, full);
+      Uint8List bytes;
+      try {
+        bytes = await ContentEngine.generateImage(cfg, full);
+      } catch (e) {
+        if (!e.toString().contains('IMAGE_UNSUPPORTED')) rethrow;
+        // مفتاحك لا يدعم الصور: نستخدم الخدمة المجانية بدون مفتاح
+        if (mounted) {
+          toast(context, tr(context, 'مفتاحك لا يدعم الصور، جارٍ استخدام الخدمة المجانية...', 'Your key has no image support, using the free service...'));
+        }
+        bytes = await ContentEngine.generateImageFree(full);
+      }
       final dir = await getApplicationDocumentsDirectory();
       final path = '${dir.path}/gen_${DateTime.now().millisecondsSinceEpoch}.png';
       await File(path).writeAsBytes(bytes);

@@ -1,6 +1,9 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import '../l10n.dart';
 import '../services/ai_service.dart';
+import '../services/fal_service.dart';
 import '../services/local_db.dart';
 import '../services/session.dart';
 import '../widgets.dart';
@@ -24,6 +27,10 @@ class _VideoIdeaScreenState extends State<VideoIdeaScreen> {
   List<Map<String, String>> _scenes = [];
   List<ResultBlock> _results = [];
   String _mode = '';
+  List<String> _scenePrompts = [];
+  String _fullPrompt = '';
+  String? _filmKey;
+  String _filmStatus = '';
 
   static const _styles = [
     ['', 'تلقائي', 'Auto'],
@@ -47,6 +54,172 @@ class _VideoIdeaScreenState extends State<VideoIdeaScreen> {
       toast(context, tr(context, 'أدخل مفتاح API من صفحة الإعدادات أولاً', 'Add your API key in Settings first'));
     }
     return cfg;
+  }
+
+  String _sceneText(int i, String prompt) {
+    final sc = _scenes[i];
+    String sec(String icon, String ar, String en, String key) {
+      final v = (sc[key] ?? '').trim();
+      return v.isEmpty ? '' : '\n\n$icon ${tr(context, ar, en)}: $v';
+    }
+
+    return prompt +
+        sec('🎥', 'الكاميرا', 'Camera', 'camera') +
+        sec('✨', 'المؤثرات', 'Effects', 'effects') +
+        sec('🔊', 'الصوت والموسيقى', 'Sound & music', 'sound') +
+        sec('🎙️', 'التعليق الصوتي', 'Voice-over', 'voiceover');
+  }
+
+  /// إعدادات fal.ai: المفتاح (يُغيَّر متى شئت) ونموذج الفيديو
+  Future<void> _falSettings() async {
+    final keyCtrl = TextEditingController(text: await FalService.getKey());
+    final modelCtrl = TextEditingController(text: await FalService.getModel());
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text(tr(ctx, '⚙️ إعدادات fal.ai للفيديو', '⚙️ fal.ai video settings')),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  tr(ctx,
+                      'سجّل في fal.ai (يعطيك رصيد تجريبي عند التسجيل)، ثم أنشئ مفتاحًا من لوحة التحكم > Keys والصقه هنا. بعد انتهاء الرصيد ضع مفتاح حساب جديد أو اشحن رصيدًا. كل فيديو يستهلك من رصيدك.',
+                      'Sign up at fal.ai (trial credit on signup), create a key under Dashboard > Keys and paste it here. When the credit ends, paste a new account key or top up. Each video uses your credit.'),
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: keyCtrl,
+                  obscureText: true,
+                  decoration: InputDecoration(labelText: tr(ctx, 'مفتاح fal.ai', 'fal.ai key')),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  value: FalService.presets.any((p) => p[0] == modelCtrl.text) ? modelCtrl.text : null,
+                  hint: Text(tr(ctx, 'اختر نموذجًا', 'Pick a model')),
+                  items: [
+                    for (final p in FalService.presets) DropdownMenuItem(value: p[0], child: Text(p[1], overflow: TextOverflow.ellipsis)),
+                  ],
+                  onChanged: (v) => setD(() => modelCtrl.text = v ?? modelCtrl.text),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: modelCtrl,
+                  decoration: InputDecoration(
+                    labelText: tr(ctx, 'معرّف النموذج (يمكن تعديله)', 'Model ID (editable)'),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed: () => openLink(ctx, 'https://fal.ai/dashboard/keys'),
+                    icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                    label: Text(tr(ctx, 'فتح صفحة المفاتيح', 'Open keys page')),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr(ctx, 'إلغاء', 'Cancel'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr(ctx, 'حفظ', 'Save'))),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) {
+      await FalService.save(keyCtrl.text, modelCtrl.text);
+      if (mounted) toast(context, tr(context, '✅ تم حفظ إعدادات الفيديو', '✅ Video settings saved'));
+    }
+  }
+
+  /// ينشئ فيديو فعليًا عبر fal.ai من برومبت (مشهد أو الفيديو كامل)
+  Future<void> _makeFilm(String key, String prompt) async {
+    if (prompt.trim().isEmpty || _filmKey != null) return;
+    final ar = isAr(context);
+    if ((await FalService.getKey()).isEmpty) {
+      toast(context, tr(context, 'أضف مفتاح fal.ai أولًا', 'Add your fal.ai key first'));
+      await _falSettings();
+      if ((await FalService.getKey()).isEmpty) return;
+    }
+    if (!mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr(ctx, 'إنشاء فيديو عبر fal.ai', 'Create video via fal.ai')),
+        content: Text(tr(ctx, 'سيتم خصم تكلفة هذا الفيديو من رصيد حسابك في fal.ai. قد يستغرق عدة دقائق. متابعة؟',
+            'This video will use credit from your fal.ai account and may take a few minutes. Continue?')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr(ctx, 'إلغاء', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr(ctx, 'ابدأ', 'Start'))),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    setState(() {
+      _filmKey = key;
+      _filmStatus = '';
+    });
+    try {
+      final path = await FalService.generateVideo(prompt, onStatus: (s) {
+        if (mounted) setState(() => _filmStatus = s);
+      });
+      if (Platform.isWindows) {
+        await Process.run('cmd', ['/c', 'start', '', path]);
+      }
+      if (mounted) toast(context, tr(context, '🎬 تم إنشاء الفيديو. محفوظ في: $path', '🎬 Video created. Saved at: $path'));
+    } catch (e) {
+      if (mounted) toast(context, ContentEngine.errText(e, ar));
+    } finally {
+      if (mounted) setState(() => _filmKey = null);
+    }
+  }
+
+  /// النص المرسل لـ fal.ai: البرومبت فقط بدون أقسام الكاميرا والصوت الإضافية
+  String _promptFor(ResultBlock b) {
+    final i = _results.indexOf(b);
+    final hasFull = _fullPrompt.isNotEmpty && (_mode == 'full' || _mode == 'both');
+    if (hasFull && i == 0) return _fullPrompt;
+    final si = hasFull ? i - 1 : i;
+    if (si >= 0 && si < _scenePrompts.length) {
+      final cam = (_scenes[si]['camera'] ?? '').trim();
+      return cam.isEmpty ? _scenePrompts[si] : '${_scenePrompts[si]} Camera: $cam';
+    }
+    return b.text.split('\n\n').first;
+  }
+
+  String _voice = 'Kore';
+  String? _speakingKey;
+
+  /// يولّد تعليقًا صوتيًا ويفتحه بمشغّل الصوت في الجهاز
+  Future<void> _speak(String key, String text) async {
+    if (text.trim().isEmpty || _speakingKey != null) return;
+    final ar = isAr(context);
+    final cfg = await _cfg();
+    if (cfg == null) return;
+    setState(() => _speakingKey = key);
+    try {
+      final wav = await ContentEngine.generateSpeech(cfg, text, voice: _voice);
+      final dir = await getApplicationDocumentsDirectory();
+      final path = '${dir.path}${Platform.pathSeparator}voice_${DateTime.now().millisecondsSinceEpoch}.wav';
+      await File(path).writeAsBytes(wav);
+      if (Platform.isWindows) {
+        await Process.run('cmd', ['/c', 'start', '', path]);
+      } else if (mounted) {
+        await openLink(context, Uri.file(path).toString());
+      }
+      if (mounted) toast(context, tr(context, '🎙️ تم إنشاء الصوت وتشغيله. محفوظ في: $path', '🎙️ Voice created and playing. Saved at: $path'));
+    } catch (e) {
+      if (mounted) toast(context, ContentEngine.errText(e, ar));
+    } finally {
+      if (mounted) setState(() => _speakingKey = null);
+    }
   }
 
   Future<void> _makeScenes() async {
@@ -122,17 +295,18 @@ class _VideoIdeaScreenState extends State<VideoIdeaScreen> {
       final blocks = <ResultBlock>[];
       if (mode == 'scenes' || mode == 'both') {
         final ps = await ContentEngine.videoScenePrompts(cfg, idea, _scenes, _style, _promptEnglish);
+        _scenePrompts = ps;
         for (var i = 0; i < _scenes.length; i++) {
           final t = _scenes[i]['title'] ?? '';
-          final n = (_scenes[i]['narration'] ?? '').trim();
           blocks.add(ResultBlock(
               tr(context, 'مشهد ${i + 1}: $t', 'Scene ${i + 1}: $t'),
-              (i < ps.length ? ps[i] : '') + (n.isEmpty ? '' : '\n\n🎙️ ${tr(context, 'التعليق الصوتي', 'Narration')}: $n')));
+              _sceneText(i, i < ps.length ? ps[i] : '')));
         }
       }
       if (mode == 'full' || mode == 'both') {
         final full = await ContentEngine.videoFullPrompt(
             cfg, idea, _scenes, _style, _promptEnglish, _scenes.length * _secs.round());
+        _fullPrompt = full.trim();
         blocks.insert(0, ResultBlock(tr(context, '🎬 البرومبت الكامل', '🎬 Full prompt'), full.trim()));
       }
       final title = idea.length > 40 ? '${idea.substring(0, 40)}…' : idea;
@@ -157,6 +331,11 @@ class _VideoIdeaScreenState extends State<VideoIdeaScreen> {
       appBar: AppBar(
         title: Text(tr(context, 'فكرة فيديو', 'Video idea')),
         actions: [
+          IconButton(
+            tooltip: tr(context, 'إعدادات fal.ai للفيديو', 'fal.ai video settings'),
+            icon: const Icon(Icons.vpn_key_rounded),
+            onPressed: _falSettings,
+          ),
           IconButton(
             tooltip: tr(context, 'أفضل مواقع الفيديو المجانية', 'Best free video sites'),
             icon: const Icon(Icons.public_rounded),
@@ -224,12 +403,60 @@ class _VideoIdeaScreenState extends State<VideoIdeaScreen> {
                 ),
               ],
             ),
+            Row(
+              children: [
+                Text(tr(context, 'الصوت: ', 'Voice: ')),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: Text(tr(context, 'أنثى', 'Female')),
+                  selected: _voice == 'Kore',
+                  onSelected: (_) => setState(() => _voice = 'Kore'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: Text(tr(context, 'ذكر', 'Male')),
+                  selected: _voice == 'Charon',
+                  onSelected: (_) => setState(() => _voice = 'Charon'),
+                ),
+                const Spacer(),
+                TextButton.icon(
+                  onPressed: _speakingKey != null
+                      ? null
+                      : () => _speak('all', _scenes.map((e) => e['voiceover'] ?? '').where((t) => t.trim().isNotEmpty).join('\n')),
+                  icon: const Icon(Icons.record_voice_over_rounded),
+                  label: Text(tr(context, 'كل التعليق', 'Full voice-over')),
+                ),
+              ],
+            ),
             for (var i = 0; i < _scenes.length; i++)
               Card(
-                child: ListTile(
-                  leading: CircleAvatar(child: Text('${i + 1}')),
-                  title: Text(_scenes[i]['title'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
-                  subtitle: Text(_scenes[i]['visual'] ?? ''),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          CircleAvatar(radius: 14, child: Text('${i + 1}', style: const TextStyle(fontSize: 13))),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(_scenes[i]['title'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold))),
+                          _speakingKey == 's$i'
+                              ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4))
+                              : IconButton(
+                                  tooltip: tr(context, 'اسمع التعليق الصوتي', 'Play voice-over'),
+                                  icon: const Icon(Icons.volume_up_rounded),
+                                  onPressed: () => _speak('s$i', _scenes[i]['voiceover'] ?? ''),
+                                ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(_scenes[i]['visual'] ?? ''),
+                      if ((_scenes[i]['camera'] ?? '').isNotEmpty) Text('🎥 ${_scenes[i]['camera']}', style: const TextStyle(color: Colors.grey)),
+                      if ((_scenes[i]['effects'] ?? '').isNotEmpty) Text('✨ ${_scenes[i]['effects']}', style: const TextStyle(color: Colors.grey)),
+                      if ((_scenes[i]['sound'] ?? '').isNotEmpty) Text('🔊 ${_scenes[i]['sound']}', style: const TextStyle(color: Colors.grey)),
+                      if ((_scenes[i]['voiceover'] ?? '').isNotEmpty) Text('🎙️ ${_scenes[i]['voiceover']}'),
+                    ],
+                  ),
                 ),
               ),
           ],
@@ -254,6 +481,21 @@ class _VideoIdeaScreenState extends State<VideoIdeaScreen> {
                             icon: const Icon(Icons.copy_rounded),
                             onPressed: () => copyText(context, b.text),
                           ),
+                          if (_filmKey == 'b${_results.indexOf(b)}')
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              child: Row(children: [
+                                const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2)),
+                                const SizedBox(width: 6),
+                                Text(_filmStatus, style: const TextStyle(fontSize: 11)),
+                              ]),
+                            )
+                          else
+                            IconButton(
+                              tooltip: tr(context, 'أنشئ فيديو من هذا البرومبت (fal.ai)', 'Create a video from this prompt (fal.ai)'),
+                              icon: const Icon(Icons.movie_filter_rounded),
+                              onPressed: () => _makeFilm('b${_results.indexOf(b)}', _promptFor(b)),
+                            ),
                         ],
                       ),
                       SelectableText(b.text, style: const TextStyle(height: 1.5)),
