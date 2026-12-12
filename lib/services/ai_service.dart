@@ -70,6 +70,21 @@ class ContentEngine {
           ? '⚠️ مفتاحك الحالي لا يدعم توليد الصور (يحتاج مفتاحًا/خطة تدعم نماذج الصور مثل gemini-2.5-flash-image). باقي المميزات تعمل كالمعتاد.'
           : '⚠️ Your key does not support image generation (needs a key/plan with image models such as gemini-2.5-flash-image). Everything else still works.';
     }
+    if (s.contains('CF_AUTH')) {
+      return ar ? '⚠️ بيانات Cloudflare غير صحيحة (Account ID أو التوكن). عدّلها من زر 🔑 في شاشة إنشاء الصورة.' : '⚠️ Cloudflare credentials are invalid (Account ID or token). Fix them via the 🔑 button.';
+    }
+    if (s.contains('CF_LIMIT')) {
+      return ar ? '⚠️ انتهت الحصة المجانية اليومية في Cloudflare. تتجدد يوميًا، أو انتقل للخدمة المجانية الأخرى بمسح البيانات.' : '⚠️ Cloudflare daily free quota is used up. It resets daily, or clear the credentials to use the other free service.';
+    }
+    if (s.contains('CF_FAILED')) {
+      return ar ? '⚠️ فشل إنشاء الصورة عبر Cloudflare. تأكد من الـ Account ID والتوكن وحاول مجددًا.' : '⚠️ Cloudflare image generation failed. Check the Account ID and token and retry.';
+    }
+    if (s.contains('META_AUTH')) {
+      return ar ? '⚠️ مفتاح Meta غير صحيح أو انتهى رصيده. غيّره من زر 🔑 في شاشة إنشاء الصورة.' : '⚠️ Meta key is invalid or out of credit. Change it via the 🔑 button in the image screen.';
+    }
+    if (s.contains('META_FAILED')) {
+      return ar ? '⚠️ فشل إنشاء الصورة عبر Meta. تأكد من المفتاح والرصيد وحاول مجددًا.' : '⚠️ Meta image generation failed. Check your key and balance, then retry.';
+    }
     if (s.contains('FAL_NOKEY')) {
       return ar ? '⚠️ أضف مفتاح fal.ai أولًا من زر ⚙️ في شاشة فكرة الفيديو.' : '⚠️ Add your fal.ai key first (⚙️ button in the Video idea screen).';
     }

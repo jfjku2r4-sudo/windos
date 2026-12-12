@@ -6,8 +6,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../l10n.dart';
 import '../services/ai_service.dart';
+import '../services/cloudflare_image_service.dart';
 import '../services/local_db.dart';
-import '../services/session.dart';
+import '../services/meta_image_service.dart';
 import '../widgets.dart';
 
 /// إنشاء صور بالذكاء الاصطناعي (يعمل لو مفتاحك يدعم نماذج الصور)
@@ -39,28 +40,79 @@ class _ImageGenScreenState extends State<ImageGenScreen> {
     super.dispose();
   }
 
+  Future<void> _metaSettings() async {
+    final accCtrl = TextEditingController(text: await CloudflareImageService.getAccount());
+    final tokCtrl = TextEditingController(text: await CloudflareImageService.getToken());
+    final metaCtrl = TextEditingController(text: await MetaImageService.getKey());
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr(ctx, '🔑 مفاتيح إنشاء الصور', '🔑 Image keys')),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(tr(ctx, '1) Cloudflare (مجاني يوميًا ≈ 150 صورة، نموذج FLUX)', '1) Cloudflare (free daily quota, ~150 images, FLUX)'),
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              Text(
+                tr(ctx,
+                    'سجّل حسابًا مجانيًا في Cloudflare > Workers AI > Use REST API: انسخ Account ID وأنشئ API Token بصلاحية Workers AI والصقهما هنا.',
+                    'Create a free Cloudflare account > Workers AI > Use REST API: copy your Account ID and create an API token with Workers AI permission.'),
+                style: const TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              TextField(controller: accCtrl, decoration: const InputDecoration(labelText: 'Account ID')),
+              TextField(controller: tokCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'API Token')),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: () => openLink(ctx, 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai'),
+                  icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                  label: Text(tr(ctx, 'فتح Cloudflare', 'Open Cloudflare')),
+                ),
+              ),
+              const Divider(),
+              Text(tr(ctx, '2) Meta Muse Image (مدفوع ≈ 0.01\$ للصورة)', '2) Meta Muse Image (paid, ~\$0.01/image)'),
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              TextField(controller: metaCtrl, obscureText: true, decoration: InputDecoration(labelText: tr(ctx, 'مفتاح Meta', 'Meta key'))),
+              const SizedBox(height: 6),
+              Text(
+                tr(ctx, 'الأولوية: Cloudflare ثم Meta. لو تركت الكل فارغًا تُستخدم الخدمة المجانية بدون مفتاح.',
+                    'Priority: Cloudflare, then Meta. Leave all empty to use the keyless free service.'),
+                style: const TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr(ctx, 'إلغاء', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr(ctx, 'حفظ', 'Save'))),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await CloudflareImageService.save(accCtrl.text, tokCtrl.text);
+      await MetaImageService.saveKey(metaCtrl.text);
+      if (mounted) toast(context, tr(context, '✅ تم الحفظ', '✅ Saved'));
+    }
+  }
+
   Future<void> _generate() async {
     final prompt = _ctrl.text.trim();
     if (prompt.isEmpty || _busy) return;
     final ar = isAr(context);
-    final cfg = await StudySession.cfg();
-    if (!mounted) return;
-    if (cfg == null) {
-      toast(context, tr(context, 'أدخل مفتاح API من صفحة الإعدادات أولاً', 'Add your API key in Settings first'));
-      return;
-    }
     setState(() => _busy = true);
     try {
       final full = _style.isEmpty ? prompt : '$prompt. Style: $_style';
-      Uint8List bytes;
-      try {
-        bytes = await ContentEngine.generateImage(cfg, full);
-      } catch (e) {
-        if (!e.toString().contains('IMAGE_UNSUPPORTED')) rethrow;
-        // مفتاحك لا يدعم الصور: نستخدم الخدمة المجانية بدون مفتاح
-        if (mounted) {
-          toast(context, tr(context, 'مفتاحك لا يدعم الصور، جارٍ استخدام الخدمة المجانية...', 'Your key has no image support, using the free service...'));
-        }
+      // لو وُضع مفتاح Meta تُستخدم Muse Image، وإلا الخدمة المجانية (بدون Gemini في الحالتين)
+      // الأولوية: Cloudflare (مجاني بمفتاح) ثم Meta (مدفوع) ثم الخدمة المجانية بدون مفتاح
+      final Uint8List bytes;
+      if (await CloudflareImageService.isConfigured()) {
+        bytes = await CloudflareImageService.generate(full);
+      } else if ((await MetaImageService.getKey()).isNotEmpty) {
+        bytes = await MetaImageService.generate(full);
+      } else {
         bytes = await ContentEngine.generateImageFree(full);
       }
       final dir = await getApplicationDocumentsDirectory();
@@ -83,7 +135,10 @@ class _ImageGenScreenState extends State<ImageGenScreen> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: Text(tr(context, 'إنشاء صورة', 'Create an image'))),
+      appBar: AppBar(
+        title: Text(tr(context, 'إنشاء صورة', 'Create an image')),
+        actions: [IconButton(tooltip: tr(context, 'مفاتيح الصور', 'Image keys'), icon: const Icon(Icons.vpn_key_rounded), onPressed: _metaSettings)],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -92,7 +147,7 @@ class _ImageGenScreenState extends State<ImageGenScreen> {
             minLines: 3,
             maxLines: 6,
             decoration: InputDecoration(
-              hintText: tr(context, 'صف الصورة التي تريدها... (مثال: رسم توضيحي لدورة الماء)',
+              hintText: tr(context, 'صف الصورة التي تريدها... (الإنجليزية تعطي نتيجة أفضل، مثال: water cycle diagram)',
                   'Describe the image... (e.g. diagram of the water cycle)'),
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
             ),
